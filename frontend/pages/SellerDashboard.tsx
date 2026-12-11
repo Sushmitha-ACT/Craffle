@@ -36,9 +36,22 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
     totalOrders: 0,
     completedOrders: 0,
     revenue: 0,
+    productSalesCommissionRate: 0,
     commissionDeducted: 0,
-    netEarnings: 0
+    serviceFeeDeducted: 0,
+    deliveryDeductions: 0,
+    refundAdjustments: 0,
+    netEarnings: 0,
+    pendingPayoutAmount: 0,
+    processingPayoutAmount: 0,
+    paidPayoutAmount: 0,
+    failedPayoutAmount: 0,
+    reversedPayoutAmount: 0,
+    reversedServiceFeeAmount: 0,
+    codSelfPickupFeeDue: 0
   });
+  const [payouts, setPayouts] = useState<any[]>([]);
+  const [serviceFees, setServiceFees] = useState<any[]>([]);
 
   // Products States
   const [products, setProducts] = useState<Product[]>([]);
@@ -102,7 +115,24 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
       const res = await fetch(`/api/seller/stats/${seller.id}`);
       if (res.ok) {
         const data = await res.json();
-        setStats(data);
+        setStats(prev => ({ ...prev, ...data }));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // Load seller payouts & commissions ledger
+  const fetchPayouts = async () => {
+    try {
+      const authToken = token || localStorage.getItem('craffle_token');
+      const res = await fetch(`/api/seller/payouts/${seller.id}`, {
+        headers: authToken ? { 'Authorization': `Bearer ${authToken}` } : {}
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPayouts(data.payouts || []);
+        setServiceFees(data.serviceFees || data.commissions || []);
       }
     } catch (err) {
       console.error(err);
@@ -143,6 +173,7 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
 
   useEffect(() => {
     fetchStats();
+    fetchPayouts();
     fetchProducts();
     fetchOrders();
     fetchSellerShorts();
@@ -476,9 +507,41 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
       if (res.ok) {
         fetchOrders();
         fetchStats();
+        fetchPayouts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        if (showToast) showToast(err.error || 'Failed to update order status', 'error');
+        else alert(err.error || 'Failed to update order status');
       }
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  // Seller confirms direct COD cash collection on Self-Pickup
+  const handleConfirmCodSelfPickup = async (order: any) => {
+    try {
+      const authToken = token || localStorage.getItem('craffle_token');
+      const res = await fetch(`/api/seller/orders/${order.id}/cod-confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+        },
+        body: JSON.stringify({
+          collectedAmount: order.total,
+          proof: `Seller confirmed ₹${order.total} cash on self-pickup`
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to confirm COD self-pickup cash');
+      if (showToast) showToast(data.message || 'COD Self-Pickup confirmed', 'success');
+      fetchOrders();
+      fetchStats();
+      fetchPayouts();
+    } catch (err: any) {
+      if (showToast) showToast(err.message, 'error');
+      else alert(err.message);
     }
   };
 
@@ -579,9 +642,12 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
           <div className="bg-[var(--panel)] p-7 border border-[var(--border)] rounded-3xl shadow-sm flex items-center justify-between">
             <div className="space-y-1">
-              <span className="text-xs font-bold text-[var(--muted)] uppercase tracking-wider block">Total Sales Revenue</span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-[var(--muted)] uppercase tracking-wider">Product Sales</span>
+                <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-600 text-[10px] font-black rounded-full">0% Sales Comm.</span>
+              </div>
               <h3 className="text-3xl font-extrabold text-[var(--text)]">₹{stats.revenue}</h3>
-              <p className="text-[13px] text-[var(--muted)]">From successful deliveries</p>
+              <p className="text-[12px] text-[var(--muted)]">Product subtotal (delivery fees excluded)</p>
             </div>
             <div className="p-3 bg-emerald-500/10 rounded-xl text-emerald-500 border border-emerald-500/20">
               <IndianRupee className="w-6 h-6" />
@@ -590,9 +656,14 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
 
           <div className="bg-[var(--panel)] p-6 border border-[var(--border)] rounded-3xl shadow-sm flex items-center justify-between">
             <div className="space-y-0.5">
-              <span className="text-[11px] font-bold text-[var(--muted)] uppercase tracking-wider block">Platform Commission (10%)</span>
-              <h3 className="text-2xl font-extrabold text-[var(--text)]">₹{stats.commissionDeducted}</h3>
-              <p className="text-[10px] text-[var(--muted)]">Reinvested into marketing</p>
+              <span className="text-[11px] font-bold text-[var(--muted)] uppercase tracking-wider block">Applicable Service Fee</span>
+              <h3 className="text-2xl font-extrabold text-[var(--text)]">₹{stats.serviceFeeDeducted}</h3>
+              <p className="text-[10px] text-[var(--muted)]">
+                Delivery Ded: ₹{stats.deliveryDeductions} • Refund Adj: ₹{stats.refundAdjustments}
+              </p>
+              {stats.codSelfPickupFeeDue > 0 && (
+                <p className="text-[10px] font-bold text-amber-500">COD Pickup Fee Due to Craffle: ₹{stats.codSelfPickupFeeDue}</p>
+              )}
             </div>
             <div className="p-3 bg-[var(--bg-secondary)] rounded-xl text-[var(--text-secondary)] border border-[var(--border)]">
               <BarChart2 className="w-6 h-6" />
@@ -601,12 +672,12 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
 
           <div className="bg-[var(--panel)] p-6 border border-[var(--border)] rounded-3xl shadow-sm flex items-center justify-between">
             <div className="space-y-0.5">
-              <span className="text-[11px] font-bold text-[var(--muted)] uppercase tracking-wider block">Net Home-Cook Earnings</span>
+              <span className="text-[11px] font-bold text-[var(--muted)] uppercase tracking-wider block">Net Seller Earnings</span>
               <h3 className="text-2xl font-extrabold text-[#FF6B35]">₹{stats.netEarnings}</h3>
-              <p className="text-[10px] text-[var(--muted)]">Transferred to bank directly</p>
+              <p className="text-[10px] text-[var(--muted)]">Transferred: ₹{stats.paidPayoutAmount} • Pending: ₹{stats.pendingPayoutAmount}</p>
             </div>
             <div className="p-3 bg-orange-500/10 rounded-xl text-[#FF6B35] border border-orange-500/20">
-              <TrendingUp className="w-6 h-6 animate-bounce" />
+              <TrendingUp className="w-6 h-6" />
             </div>
           </div>
         </div>
@@ -842,17 +913,25 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
                           Mark Ready / Out for Delivery
                         </button>
                       )}
-                      {order.status === 'OUT_FOR_DELIVERY' && (
+                      {order.fulfillmentMethod === 'SELF_PICKUP' && (order as any).paymentMethod === 'COD' && order.status !== 'DELIVERED' && order.status !== 'CANCELLED' && (
+                        <button
+                          onClick={() => handleConfirmCodSelfPickup(order)}
+                          className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs transition-colors"
+                        >
+                          Confirm Cash Collected & Picked Up (₹{order.total})
+                        </button>
+                      )}
+                      {order.status === 'OUT_FOR_DELIVERY' && !(order.fulfillmentMethod === 'SELF_PICKUP' && (order as any).paymentMethod === 'COD') && (
                         <button 
                           onClick={() => handleUpdateOrderStatus(order.id, 'DELIVERED')}
                           className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs transition-colors"
                         >
-                          Mark Delivered Successfully
+                          {order.fulfillmentMethod === 'SELF_PICKUP' ? 'Mark Picked Up' : 'Mark Delivered Successfully'}
                         </button>
                       )}
                       {order.status === 'DELIVERED' && (
                         <span className="text-emerald-500 font-bold flex items-center gap-1 text-xs">
-                          <CheckCircle className="w-4 h-4" /> Delivered & Split Completed
+                          <CheckCircle className="w-4 h-4" /> Fulfilled • Settlement: {(order as any).payoutStatus || 'Recorded'}
                         </span>
                       )}
                     </div>
@@ -863,20 +942,55 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
           </div>
         )}
 
-        {/* TAB 3: DETAILED REVENUE LEDGER */}
+        {/* TAB 3: DETAILED EARNINGS, SERVICE FEE & SETTLEMENT LEDGER */}
         {activeTab === 'revenue' && (
-          <div className="space-y-4">
-            <h3 className="text-base font-bold text-[var(--text)]">Financial Ledger Splits</h3>
+          <div className="space-y-6">
+            <div className="flex justify-between items-center">
+              <div>
+                <h3 className="text-base font-bold text-[var(--text)]">Seller Earnings, 0% Commission & Settlement Ledger</h3>
+                <p className="text-xs text-[var(--muted)]">Product sales commission is permanently 0%. Only configured seller service fees apply.</p>
+              </div>
+              <button
+                onClick={() => { fetchStats(); fetchPayouts(); }}
+                className="px-3 py-1.5 bg-[var(--panel)] border border-[var(--border)] rounded-lg text-xs font-bold flex items-center gap-1.5 hover:bg-[var(--bg-secondary)]"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+            </div>
 
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
+              <div className="bg-[var(--panel)] border border-[var(--border)] rounded-xl p-4">
+                <span className="text-[11px] font-bold text-[var(--muted)] uppercase">Pending Settlement</span>
+                <p className="text-lg font-extrabold text-amber-500 mt-1">₹{stats.pendingPayoutAmount}</p>
+              </div>
+              <div className="bg-[var(--panel)] border border-[var(--border)] rounded-xl p-4">
+                <span className="text-[11px] font-bold text-[var(--muted)] uppercase">Processing</span>
+                <p className="text-lg font-extrabold text-blue-500 mt-1">₹{stats.processingPayoutAmount}</p>
+              </div>
+              <div className="bg-[var(--panel)] border border-[var(--border)] rounded-xl p-4">
+                <span className="text-[11px] font-bold text-[var(--muted)] uppercase">Transferred (Paid)</span>
+                <p className="text-lg font-extrabold text-emerald-500 mt-1">₹{stats.paidPayoutAmount}</p>
+              </div>
+              <div className="bg-[var(--panel)] border border-[var(--border)] rounded-xl p-4">
+                <span className="text-[11px] font-bold text-[var(--muted)] uppercase">Failed / Reversed</span>
+                <p className="text-lg font-extrabold text-red-500 mt-1">₹{stats.failedPayoutAmount} / ₹{stats.reversedPayoutAmount}</p>
+              </div>
+              <div className="bg-[var(--panel)] border border-[var(--border)] rounded-xl p-4">
+                <span className="text-[11px] font-bold text-[var(--muted)] uppercase">COD Pickup Fee Due</span>
+                <p className="text-lg font-extrabold text-[#FF6B35] mt-1">₹{stats.codSelfPickupFeeDue}</p>
+              </div>
+            </div>
+
+            {/* PAYOUT SETTLEMENTS TABLE */}
             <div className="bg-[var(--panel)] rounded-xl border border-[var(--border)] overflow-hidden shadow-sm p-5 space-y-4">
               <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
-                <span className="font-bold text-[var(--text)] text-sm">Platform Financial Matrix (90/10 Split Rule)</span>
-                <span className="text-xs text-[var(--muted)] font-semibold">Every transaction split recorded instantly on delivery</span>
+                <span className="font-bold text-[var(--text)] text-sm">Automatic & Bank Payout Settlements (Released on Eligible Fulfilment)</span>
+                <span className="text-xs text-[var(--muted)] font-semibold">Pending • Processing • Paid • Failed • Reversed</span>
               </div>
 
-              {orders.filter(o => o.status === 'DELIVERED').length === 0 ? (
+              {payouts.length === 0 ? (
                 <div className="p-8 text-center text-[var(--muted)] font-semibold text-xs">
-                  No completed delivery records logged to splits database.
+                  No settlements generated yet. Payouts unlock when online orders are fulfilled or COD remittances are reconciled.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -884,29 +998,101 @@ export default function SellerDashboard({ user, seller, token, onLogout, onViewP
                     <thead>
                       <tr className="border-b border-[var(--border)] text-[var(--muted)]">
                         <th className="py-2.5">ORDER ID</th>
-                        <th>CUSTOMER</th>
-                        <th>TOTAL ORDER AMOUNT</th>
-                        <th>PLATFORM COMMISSION (10%)</th>
-                        <th>YOUR NET PAYOUT (90%)</th>
+                        <th>SUBTOTAL</th>
+                        <th>SALES COMM</th>
+                        <th>SERVICE FEE</th>
+                        <th>PICKUP FEE REC.</th>
+                        <th>NET PAYOUT</th>
+                        <th>STATUS</th>
+                        <th>TRANSFER / UTR REF</th>
                         <th>DATE</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)] text-[var(--text-secondary)]">
-                      {orders.filter(o => o.status === 'DELIVERED').map((o) => {
-                        const commCut = Number((o.total * 0.1).toFixed(2));
-                        const sellerNet = Number((o.total * 0.9).toFixed(2));
+                      {payouts.map((p) => (
+                        <tr key={p.id}>
+                          <td className="py-3 font-mono font-bold text-[var(--text)]">#{String(p.orderId).slice(-8)}</td>
+                          <td>₹{p.productSubtotal}</td>
+                          <td className="text-emerald-500 font-bold">0% (₹0)</td>
+                          <td className="text-amber-500">₹{p.serviceFeeDeducted ?? 0}</td>
+                          <td>₹{p.codSelfPickupFeeRecovered ?? 0}</td>
+                          <td className="text-emerald-500 font-extrabold">₹{p.amount}</td>
+                          <td>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                              p.status === 'Paid' ? 'bg-emerald-500/10 text-emerald-500' :
+                              p.status === 'Processing' ? 'bg-blue-500/10 text-blue-500' :
+                              p.status === 'Failed' || p.status === 'Reversed' ? 'bg-red-500/10 text-red-500' :
+                              'bg-amber-500/10 text-amber-500'
+                            }`}>
+                              {p.status}
+                            </span>
+                            {p.failureReason && <div className="text-[10px] text-red-400 mt-0.5">{p.failureReason}</div>}
+                          </td>
+                          <td className="font-mono text-[11px]">{p.razorpayTransferId || p.utr || p.razorpayPaymentId || '—'}</td>
+                          <td className="text-[var(--muted)]">{new Date(p.paidAt || p.createdAt).toLocaleDateString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
 
-                        return (
-                          <tr key={o.id}>
-                            <td className="py-3 font-bold text-[var(--text)]">#{o.id}</td>
-                            <td>{o.customerName}</td>
-                            <td className="font-extrabold text-[var(--text)]">₹{o.total}</td>
-                            <td className="text-amber-500 font-extrabold">₹{commCut}</td>
-                            <td className="text-emerald-500 font-extrabold">₹{sellerNet}</td>
-                            <td className="text-[var(--muted)]">{new Date(o.createdAt).toLocaleDateString()}</td>
-                          </tr>
-                        );
-                      })}
+            {/* ORDER-WISE SERVICE FEE & EARNINGS HISTORY */}
+            <div className="bg-[var(--panel)] rounded-xl border border-[var(--border)] overflow-hidden shadow-sm p-5 space-y-4">
+              <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
+                <span className="font-bold text-[var(--text)] text-sm">Order-Wise Settlement & Service Fee History</span>
+                <span className="text-xs text-[var(--muted)] font-semibold">0% Product Sales Commission • Fee Snapshot Locked Per Order</span>
+              </div>
+
+              {serviceFees.length === 0 ? (
+                <div className="p-8 text-center text-[var(--muted)] font-semibold text-xs">
+                  No verified service fee records yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-semibold leading-relaxed">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[var(--muted)]">
+                        <th className="py-2.5">ORDER ID</th>
+                        <th>PAYMENT / MODE</th>
+                        <th>SUBTOTAL</th>
+                        <th>SALES COMM.</th>
+                        <th>SERVICE FEE</th>
+                        <th>REFUND ADJ.</th>
+                        <th>NET EARNINGS</th>
+                        <th>COLLECTION STATUS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)] text-[var(--text-secondary)]">
+                      {serviceFees.map((f) => (
+                        <tr key={f.id}>
+                          <td className="py-3 font-mono font-bold text-[var(--text)]">#{String(f.orderId).slice(-8)}</td>
+                          <td>
+                            <span className="text-[11px] font-bold">{f.paymentMethod}</span>
+                            <span className="block text-[10px] text-[var(--muted)]">{f.fulfillmentMethod}</span>
+                          </td>
+                          <td className="font-extrabold text-[var(--text)]">₹{f.productSubtotal}</td>
+                          <td className="text-emerald-500 font-bold">0% (₹0)</td>
+                          <td className="text-amber-500 font-extrabold">
+                            ₹{f.serviceFeeAmount}
+                            <span className="block text-[10px] font-normal text-[var(--muted)]">
+                              {f.feeType === 'PERCENTAGE' ? `${f.feeValue}%` : `Fixed ₹${f.feeValue}`}
+                            </span>
+                          </td>
+                          <td className="text-red-400">₹{f.refundAdjustment ?? 0}</td>
+                          <td className="text-emerald-500 font-extrabold">₹{f.sellerNetEarnings}</td>
+                          <td>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                              f.status === 'REVERSED' ? 'bg-red-500/10 text-red-500' :
+                              f.status === 'PAYABLE_BY_SELLER' ? 'bg-amber-500/10 text-amber-500' :
+                              'bg-emerald-500/10 text-emerald-500'
+                            }`}>
+                              {f.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>

@@ -17,6 +17,7 @@ interface SearchPageProps {
   initialQuery?: string;
   onViewProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
+  onBuyNow?: (product: Product) => void;
   onToggleWishlist: (productId: string) => void;
   wishlistIds: Set<string>;
   gps: { lat: number; lon: number };
@@ -28,6 +29,7 @@ export default function SearchPage({
   initialQuery = '',
   onViewProduct,
   onAddToCart,
+  onBuyNow,
   onToggleWishlist,
   wishlistIds,
   gps,
@@ -242,6 +244,7 @@ export default function SearchPage({
               product={product}
               onView={() => onViewProduct(product)}
               onAddToCart={() => onAddToCart(product)}
+              onBuyNow={onBuyNow ? () => onBuyNow(product) : undefined}
               onToggleWishlist={() => onToggleWishlist(product.id)}
               isWishlisted={wishlistIds.has(product.id)}
             />

@@ -661,6 +661,7 @@ export default function ProductDetailPage({
                   product={rp} 
                   onView={onViewProduct || (() => { window.scrollTo({ top: 0, behavior: 'smooth' }); })} 
                   onAddToCart={(p) => onAddToCart(p, 1, 'DELIVERY', false)} 
+                  onBuyNow={(p) => onAddToCart(p, 1, 'DELIVERY', true)}
                   onToggleWishlist={onToggleWishlist}
                   isWishlisted={wishlistIds.has(rp.id || '')}
                 />

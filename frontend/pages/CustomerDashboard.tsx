@@ -23,13 +23,14 @@ interface CustomerDashboardProps {
   gps: { lat: number; lon: number; name: string };
   onViewProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
+  onBuyNow?: (product: Product) => void;
   onToggleWishlist: (productId: string) => void;
   wishlistIds: Set<string>;
 }
 
 export default function CustomerDashboard({
   user, token, onLogout, initialCategory, gps,
-  onViewProduct, onAddToCart, onToggleWishlist, wishlistIds
+  onViewProduct, onAddToCart, onBuyNow, onToggleWishlist, wishlistIds
 }: CustomerDashboardProps) {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(initialCategory || 'All');
@@ -240,6 +241,7 @@ export default function CustomerDashboard({
               product={product}
               onView={() => onViewProduct(product)}
               onAddToCart={() => onAddToCart(product)}
+              onBuyNow={onBuyNow ? () => onBuyNow(product) : undefined}
               onToggleWishlist={() => onToggleWishlist(product.id)}
               isWishlisted={wishlistIds.has(product.id)}
             />

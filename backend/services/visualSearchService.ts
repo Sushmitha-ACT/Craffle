@@ -67,7 +67,8 @@ class VisualSearchService {
    */
   async embedImageBuffer(buffer: Buffer, mimeType: string): Promise<number[]> {
     const formData = new FormData();
-    const blob = new Blob([buffer], { type: mimeType });
+    // Type assertion needed because Node Buffer<ArrayBufferLike> conflicts with DOM BlobPart (ArrayBufferView<ArrayBuffer>)
+    const blob = new Blob([buffer as any], { type: mimeType });
     formData.append('file', blob, 'query_image.jpg');
 
     const controller = new AbortController();

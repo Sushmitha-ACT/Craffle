@@ -6,7 +6,8 @@
 export enum UserRole {
   CUSTOMER = 'CUSTOMER',
   SELLER = 'SELLER',
-  ADMIN = 'ADMIN'
+  ADMIN = 'ADMIN',
+  DELIVERY_PARTNER = 'DELIVERY_PARTNER'
 }
 
 export enum VerificationStatus {
@@ -132,7 +133,15 @@ export interface Order {
   sellerPhone?: string;
   items: OrderItem[];
   total: number;
+  productSubtotal?: number;
   deliveryCharge?: number;
+  taxAmount?: number;
+  sellerServiceFee?: number;
+  adminRevenueShare?: number;
+  craffleRemainingRevenue?: number;
+  deliveryPartnerPayout?: number;
+  codStatus?: string;
+  settlementStatus?: string;
   discount?: number;
   status: OrderStatus;
   fulfillmentMethod: 'DELIVERY' | 'SELF_PICKUP';

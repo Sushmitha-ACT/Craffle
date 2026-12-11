@@ -16,8 +16,8 @@ interface CustomerDashboardLayoutProps {
   onLogout: () => void;
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
-  updateCartQuantity: (id: string, qty: number) => void;
-  removeFromCart: (id: string) => void;
+  updateCartQuantity: (id: string, qty: number, fulfillmentMethod?: 'DELIVERY' | 'SELF_PICKUP') => void;
+  removeFromCart: (id: string, fulfillmentMethod?: 'DELIVERY' | 'SELF_PICKUP') => void;
   onFilterChange: (filters: any) => void;
   topCreators: any[];
   onOpenVisualSearch?: () => void;

@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const sellerSchema = new mongoose.Schema({
-  userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: 'User' },
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: 'User', index: true },
   businessName: { type: String, required: true },
   governmentId: { type: String, required: true },
   governmentIdImage: { type: String, required: true },
@@ -21,7 +21,18 @@ const sellerSchema = new mongoose.Schema({
   bankVerifiedAt: { type: Date },
   verificationProvider: { type: String, default: 'cashfree' },
   bankName: { type: String },
-  adminApprovalStatus: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
+  bankAccountName: { type: String },
+  razorpayAccountId: { type: String, trim: true, index: true, sparse: true },
+  razorpayAccountStatus: {
+    type: String,
+    enum: ['NOT_LINKED', 'PENDING', 'ACTIVE', 'SUSPENDED'],
+    default: 'NOT_LINKED'
+  },
+  settlementEligible: { type: Boolean, default: true },
+  payoutHoldReason: { type: String, default: '' },
+  payoutHoldDays: { type: Number, default: 0 },
+  serviceFeeBalanceDue: { type: Number, default: 0 },
+  adminApprovalStatus: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING', index: true },
   isApproved: { type: Boolean, default: false },
   rejectionReason: { type: String, default: '' },
   reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

@@ -62,16 +62,21 @@ router.post('/api/auth/register', async (req, res) => {
 
     const existingUser = await User.findOne({ email: email.toLowerCase() });
     if (existingUser) {
-      if (role === UserRole.SELLER && existingUser.password && bcrypt.compareSync(password, existingUser.password)) {
-        await User.updateOne({ _id: existingUser._id }, { role: UserRole.SELLER });
-        const token = jwt.sign({ id: existingUser._id, role: UserRole.SELLER }, JWT_SECRET, { expiresIn: '7d' });
-        const mappedUser = { ...existingUser.toObject(), id: existingUser._id.toString(), role: UserRole.SELLER };
-        return res.json({ message: 'User account linked for seller registration', token, user: mappedUser });
+      if ((role === UserRole.SELLER || role === UserRole.DELIVERY_PARTNER) && existingUser.password && bcrypt.compareSync(password, existingUser.password)) {
+        await User.updateOne({ _id: existingUser._id }, { role });
+        const token = jwt.sign({ id: existingUser._id, role }, JWT_SECRET, { expiresIn: '7d' });
+        const mappedUser = { ...existingUser.toObject(), id: existingUser._id.toString(), role };
+        return res.json({ message: `User account linked for ${role.toLowerCase()} registration`, token, user: mappedUser });
       }
-      return res.status(400).json({ error: 'This email is already registered. If you already have an account, enter its correct password to register as a seller.' });
+      return res.status(400).json({ error: 'This email is already registered. If you already have an account, enter its correct password to link your role.' });
     }
 
-    const targetRole = role === UserRole.SELLER ? UserRole.SELLER : UserRole.CUSTOMER;
+    const targetRole =
+      role === UserRole.SELLER
+        ? UserRole.SELLER
+        : role === UserRole.DELIVERY_PARTNER
+          ? UserRole.DELIVERY_PARTNER
+          : UserRole.CUSTOMER;
     const hashedPassword = bcrypt.hashSync(password, 10);
 
     const newUser = await User.create({
@@ -200,7 +205,16 @@ router.post('/api/auth/login', async (req, res) => {
       }
     }
 
-    res.json({ message: 'Login successful', token, user: mappedUser, seller });
+    let deliveryPartner = null;
+    if (user.role === 'DELIVERY_PARTNER') {
+      const { DeliveryPartner } = await import('../models/DeliveryPartner.js');
+      const dpDoc: any = await DeliveryPartner.findOne({ userId: user._id });
+      if (dpDoc) {
+        deliveryPartner = { ...dpDoc.toObject(), id: dpDoc._id.toString() };
+      }
+    }
+
+    res.json({ message: 'Login successful', token, user: mappedUser, seller, deliveryPartner });
   } catch(e) {
     res.status(500).json({ error: 'Login failed' });
   }
@@ -226,7 +240,12 @@ router.post('/api/auth/google', async (req, res) => {
       return res.json({ message: 'Login successful', token, user: mappedUser });
     }
 
-    const targetRole = role === UserRole.SELLER ? UserRole.SELLER : UserRole.CUSTOMER;
+    const targetRole =
+      role === UserRole.SELLER
+        ? UserRole.SELLER
+        : role === UserRole.DELIVERY_PARTNER
+          ? UserRole.DELIVERY_PARTNER
+          : UserRole.CUSTOMER;
     user = await User.create({
       name,
       email: email.toLowerCase(),
@@ -261,7 +280,16 @@ router.post('/api/auth/google', async (req, res) => {
       }
     }
 
-    res.json({ message: 'Google Auth successful', token, user: mappedUser, seller });
+    let deliveryPartner = null;
+    if (user.role === 'DELIVERY_PARTNER') {
+      const { DeliveryPartner } = await import('../models/DeliveryPartner.js');
+      const dpDoc: any = await DeliveryPartner.findOne({ userId: user._id });
+      if (dpDoc) {
+        deliveryPartner = { ...dpDoc.toObject(), id: dpDoc._id.toString() };
+      }
+    }
+
+    res.json({ message: 'Google Auth successful', token, user: mappedUser, seller, deliveryPartner });
   } catch(e) {
     res.status(500).json({ error: 'Google authentication failed' });
   }

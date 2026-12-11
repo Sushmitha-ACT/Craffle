@@ -17,6 +17,15 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Allow localhost and Cloudflare Quick Tunnel HTTPS staging hosts while preserving host-header checks
+      allowedHosts: [
+        'localhost',
+        '127.0.0.1',
+        '.trycloudflare.com',
+        ...(process.env.VITE_ALLOWED_HOSTS
+          ? process.env.VITE_ALLOWED_HOSTS.split(',').map((h) => h.trim()).filter(Boolean)
+          : [])
+      ],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

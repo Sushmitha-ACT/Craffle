@@ -29,6 +29,7 @@ import ProductCard from '../components/ProductCard';
 interface NearbyPageProps {
   onViewProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
+  onBuyNow?: (product: Product) => void;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   onToggleWishlist?: (productId: string) => void;
   wishlistIds?: Set<string>;
@@ -53,7 +54,7 @@ function MapCenterUpdater({ center }: { center: [number, number] }) {
   return null;
 }
 
-export default function NearbyPage({ onViewProduct, onAddToCart, showToast, onToggleWishlist, wishlistIds = new Set() }: NearbyPageProps) {
+export default function NearbyPage({ onViewProduct, onAddToCart, onBuyNow, showToast, onToggleWishlist, wishlistIds = new Set() }: NearbyPageProps) {
   const [mapRadius, setMapRadius] = useState<number>(5);
   const [userLocation, setUserLocation] = useState<{ lat: number, lng: number } | null>(null);
   const [userAddress, setUserAddress] = useState<string>('Locating...');
@@ -404,6 +405,7 @@ export default function NearbyPage({ onViewProduct, onAddToCart, showToast, onTo
               product={p} 
               onView={onViewProduct} 
               onAddToCart={onAddToCart} 
+              onBuyNow={onBuyNow}
               onToggleWishlist={onToggleWishlist}
               isWishlisted={wishlistIds.has(p.id || '')}
             />

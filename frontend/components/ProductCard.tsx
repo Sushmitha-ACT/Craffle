@@ -7,12 +7,14 @@ interface ProductCardProps {
   product: Product;
   onView?: (product: Product) => void;
   onAddToCart?: (product: Product) => void;
+  onBuyNow?: (product: Product) => void;
   onToggleWishlist?: (productId: string) => void;
   isWishlisted?: boolean;
 }
 
-export default function ProductCard({ product, onView, onAddToCart, onToggleWishlist, isWishlisted }: ProductCardProps) {
+export default function ProductCard({ product, onView, onAddToCart, onBuyNow, onToggleWishlist, isWishlisted }: ProductCardProps) {
   const hasReviews = product.rating && product.totalReviews && product.totalReviews > 0;
+  const isOutOfStock = Number(product.stock ?? 0) <= 0;
   
   return (
     <div 
@@ -117,14 +119,18 @@ export default function ProductCard({ product, onView, onAddToCart, onToggleWish
           <span className="font-extrabold text-[#FF6B35] text-[22px]">₹{product.price}</span>
           <div className="flex gap-2.5">
             <button 
+              type="button"
+              disabled={isOutOfStock}
               onClick={(e) => { e.stopPropagation(); onAddToCart && onAddToCart(product); }}
-              className="bg-[var(--bg-secondary)] hover:bg-[var(--border)] border border-[var(--border)] text-[var(--text)] px-4 py-2 rounded-xl text-[15px] font-bold transition-all shadow-sm active:scale-95"
+              className="bg-[var(--bg-secondary)] hover:bg-[var(--border)] disabled:opacity-50 disabled:cursor-not-allowed border border-[var(--border)] text-[var(--text)] px-4 py-2 rounded-xl text-[15px] font-bold transition-all shadow-sm active:scale-95 cursor-pointer"
             >
-              Add
+              {isOutOfStock ? 'Out' : 'Add'}
             </button>
             <button 
-              onClick={(e) => { e.stopPropagation(); onAddToCart && onAddToCart(product); }}
-              className="bg-[#FF6B35] hover:bg-[#e65a2a] text-white px-4 py-2 rounded-xl text-[15px] font-bold transition-all shadow-md shadow-orange-500/20 active:scale-95 whitespace-nowrap"
+              type="button"
+              disabled={isOutOfStock}
+              onClick={(e) => { e.stopPropagation(); (onBuyNow || onAddToCart) && (onBuyNow ? onBuyNow(product) : onAddToCart?.(product)); }}
+              className="bg-[#FF6B35] hover:bg-[#e65a2a] disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-xl text-[15px] font-bold transition-all shadow-md shadow-orange-500/20 active:scale-95 whitespace-nowrap cursor-pointer"
             >
               Buy Now
             </button>

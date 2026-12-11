@@ -9,11 +9,12 @@ interface HomePageProps {
   onNavigate: (page: string, data?: any) => void;
   onViewProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
+  onBuyNow?: (product: Product) => void;
   onToggleWishlist?: (productId: string) => void;
   wishlistIds?: Set<string>;
 }
 
-export default function HomePage({ user, products, onNavigate, onViewProduct, onAddToCart, onToggleWishlist, wishlistIds = new Set() }: HomePageProps) {
+export default function HomePage({ user, products, onNavigate, onViewProduct, onAddToCart, onBuyNow, onToggleWishlist, wishlistIds = new Set() }: HomePageProps) {
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [trendingShorts, setTrendingShorts] = useState<any[]>([]);
@@ -188,6 +189,7 @@ export default function HomePage({ user, products, onNavigate, onViewProduct, on
               product={product} 
               onView={() => onViewProduct(product)} 
               onAddToCart={() => onAddToCart(product)} 
+              onBuyNow={onBuyNow ? () => onBuyNow(product) : undefined}
               onToggleWishlist={onToggleWishlist}
               isWishlisted={wishlistIds.has(product.id || '')}
             />

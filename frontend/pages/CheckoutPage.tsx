@@ -31,11 +31,14 @@ interface CheckoutPageProps {
     deliveryCharge: number;
     discount: number;
     total: number;
+    verifiedOrder?: any;
+    craffleOrderId?: string;
   }) => Promise<any> | void;
   onBack: () => void;
+  onViewOrders?: () => void;
 }
 
-export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }: CheckoutPageProps) {
+export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack, onViewOrders }: CheckoutPageProps) {
   // Normalize fulfillmentMethod from first item to canonical uppercase 'DELIVERY' | 'SELF_PICKUP'
   const rawMethod = items[0]?.fulfillmentMethod;
   const canonicalMethod: 'DELIVERY' | 'SELF_PICKUP' =
@@ -43,7 +46,8 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
       ? 'SELF_PICKUP'
       : 'DELIVERY';
 
-  const needsAddress = canonicalMethod === 'DELIVERY';
+  const [fulfillmentChoice, setFulfillmentChoice] = useState<'DELIVERY' | 'SELF_PICKUP'>(canonicalMethod);
+  const needsAddress = fulfillmentChoice === 'DELIVERY';
 
   const [step, setStep] = useState<'address' | 'payment' | 'success'>(needsAddress ? 'address' : 'payment');
   const [address, setAddress] = useState(user?.address || 'No 12, Gandhi Nagar, Chennai');
@@ -73,14 +77,57 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
             }
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, []);
 
-  // Subtotal & delivery calculations
-  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const deliveryCharge = canonicalMethod === 'SELF_PICKUP' ? 0 : (subtotal >= 500 ? 0 : 29);
-  const total = subtotal + deliveryCharge;
+  // Fetch authoritative quote (subtotal, deliveryFee, taxAmount, totalAmount) from backend FeeConfig
+  const [serverQuote, setServerQuote] = useState<{
+    productSubtotal: number;
+    deliveryCharge: number;
+    taxAmount: number;
+    totalAmount: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const token = localStorage.getItem('craffle_token');
+    if (!token || items.length === 0) {
+      setServerQuote(null);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/payments/quote', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        items: items.map(item => ({ productId: item.productId || (item as any).id || (item as any)._id, quantity: Number(item.quantity) || 1 })),
+        fulfillmentMethod: fulfillmentChoice,
+        customerLocation: { latitude: gps.lat, longitude: gps.lon }
+      })
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!cancelled && data && typeof data.totalAmount === 'number') {
+          setServerQuote(data);
+        }
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, [items, fulfillmentChoice, gps.lat, gps.lon]);
+
+  // Subtotal, delivery & tax calculations (server quote when available; fallback preview otherwise)
+  const fallbackSubtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const subtotal = serverQuote ? serverQuote.productSubtotal : fallbackSubtotal;
+  const deliveryCharge = fulfillmentChoice === 'SELF_PICKUP'
+    ? 0
+    : (serverQuote ? serverQuote.deliveryCharge : (fallbackSubtotal >= 500 ? 0 : 29));
+  const taxAmount = serverQuote ? serverQuote.taxAmount : 0;
+  const total = serverQuote ? serverQuote.totalAmount : (subtotal + deliveryCharge + taxAmount);
 
   const paymentOptions = [
     {
@@ -118,8 +165,14 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
     setProcessing(true);
     setPaymentError(null);
 
-    // If Razorpay SDK is loaded and non-COD is chosen, invoke server-side Razorpay flow
-    if (paymentMethod !== 'cod' && typeof window !== 'undefined' && window.Razorpay) {
+    // If non-COD is chosen, require real Razorpay server-side order & signature verification
+    if (paymentMethod !== 'cod') {
+      if (typeof window === 'undefined' || !window.Razorpay) {
+        setProcessing(false);
+        setPaymentError('Razorpay checkout SDK could not load. Please check your connection or select Cash on Delivery.');
+        return;
+      }
+
       try {
         const token = localStorage.getItem('craffle_token');
         const orderRes = await fetch('/api/payments/razorpay/create-order', {
@@ -129,24 +182,40 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
             ...(token ? { 'Authorization': `Bearer ${token}` } : {})
           },
           body: JSON.stringify({
-            amount: total,
-            receipt: `rcpt_${Date.now()}`
+            items: items.map(item => ({
+              productId: item.productId || (item as any).id || (item as any)._id,
+              quantity: Number(item.quantity) || 1
+            })),
+            fulfillmentMethod: fulfillmentChoice,
+            address: needsAddress ? address : 'Self Pickup',
+            phone,
+            customerLocation: { latitude: gps.lat, longitude: gps.lon }
           })
         });
 
         if (!orderRes.ok) {
-          throw new Error('Could not initiate server payment order');
+          const rawText = await orderRes.text().catch(() => '');
+          let errData: any = {};
+          try { errData = rawText ? JSON.parse(rawText) : {}; } catch { }
+          if (orderRes.status === 401) {
+            throw new Error('Your login session has expired. Please sign out and sign back in to continue with payment.');
+          }
+          const detail =
+            errData?.error ||
+            errData?.message ||
+            (rawText ? `Server error (${orderRes.status}): ${rawText.slice(0, 140)}` : `Could not initiate server payment order (HTTP ${orderRes.status})`);
+          throw new Error(detail);
         }
 
         const serverOrder = await orderRes.json();
 
         const options: any = {
-          key: serverOrder.keyId || 'rzp_test_placeholder',
+          key: serverOrder.keyId,
           amount: serverOrder.amount,
           currency: serverOrder.currency || 'INR',
           name: 'Craffle Marketplace',
           description: `Order from ${items[0]?.sellerName || 'Local Homemade Creator'}`,
-          order_id: serverOrder.isConfigured ? serverOrder.orderId : undefined,
+          order_id: serverOrder.orderId,
           image: 'https://cdn-icons-png.flaticon.com/512/3081/3081840.png',
           prefill: {
             name: user?.name || 'Customer',
@@ -174,7 +243,6 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
           } : undefined,
           handler: async function (response: any) {
             try {
-              // 1. Verify payment on backend
               const verifyRes = await fetch('/api/payments/razorpay/verify', {
                 method: 'POST',
                 headers: {
@@ -188,29 +256,25 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                 })
               });
 
+              const verifyData = await verifyRes.json().catch(() => ({}));
               if (!verifyRes.ok) {
-                const errData = await verifyRes.json();
-                throw new Error(errData.error || 'Payment signature verification failed.');
+                throw new Error(verifyData.error || 'Payment signature verification failed.');
               }
 
-              // 2. Persist order with canonical enum 'DELIVERY' | 'SELF_PICKUP'
               const orderResult = await onPlaceOrder({
-                fulfillmentMethod: canonicalMethod,
-                address: needsAddress ? address : '',
+                fulfillmentMethod: fulfillmentChoice,
+                address: needsAddress ? address : 'Self Pickup',
                 phone,
                 paymentMethod: `${paymentMethod}_razorpay`,
-                deliveryCharge,
+                deliveryCharge: verifyData.order?.deliveryCharge ?? deliveryCharge,
                 discount: 0,
-                total
+                total: verifyData.order?.total ?? total,
+                verifiedOrder: verifyData.order,
+                craffleOrderId: verifyData.craffleOrderId
               });
 
-              if (orderResult) {
-                setConfirmedOrder(typeof orderResult === 'object' ? orderResult : {
-                  id: response.razorpay_payment_id?.slice(-8) || 'ORD' + Date.now().toString().slice(-6),
-                  total,
-                  fulfillmentMethod: canonicalMethod,
-                  paymentStatus: 'Paid'
-                });
+              if (orderResult || verifyData.order) {
+                setConfirmedOrder(orderResult && typeof orderResult === 'object' ? orderResult : verifyData.order);
                 setStep('success');
               } else {
                 setPaymentError('Payment was verified successfully, but order recording encountered an issue. Please contact support with ID: ' + response.razorpay_payment_id);
@@ -232,7 +296,21 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
         const rzp = new window.Razorpay(options);
         rzp.on('payment.failed', function (resp: any) {
           setProcessing(false);
-          setPaymentError(resp.error?.description || 'Payment was unsuccessful. Please check your bank and try again.');
+          const failReason = resp.error?.description || 'Payment was unsuccessful. Please check your bank and try again.';
+          setPaymentError(failReason);
+          fetch('/api/payments/razorpay/fail', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+            },
+            body: JSON.stringify({
+              razorpay_order_id: serverOrder.orderId,
+              razorpay_payment_id: resp.error?.metadata?.payment_id,
+              code: resp.error?.code,
+              reason: failReason
+            })
+          }).catch(() => { });
         });
         rzp.open();
         return;
@@ -243,11 +321,11 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
       }
     }
 
-    // Direct simulated fallback / COD
+    // Cash on Delivery (COD) flow
     try {
       const orderResult = await onPlaceOrder({
-        fulfillmentMethod: canonicalMethod,
-        address: needsAddress ? address : '',
+        fulfillmentMethod: fulfillmentChoice,
+        address: needsAddress ? address : 'Self Pickup',
         phone,
         paymentMethod,
         deliveryCharge,
@@ -259,7 +337,7 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
         setConfirmedOrder(typeof orderResult === 'object' ? orderResult : {
           id: 'COD' + Date.now().toString().slice(-6),
           total,
-          fulfillmentMethod: canonicalMethod,
+          fulfillmentMethod: fulfillmentChoice,
           paymentStatus: paymentMethod === 'cod' ? 'Pay on Delivery' : 'Paid'
         });
         setStep('success');
@@ -320,10 +398,22 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
             </div>
           </div>
 
-          <div className="pt-2">
+          <div className="pt-2 flex flex-col sm:flex-row gap-3">
+            {onViewOrders && (
+              <button
+                onClick={onViewOrders}
+                className="flex-1 py-3.5 px-6 rounded-2xl bg-[#FF6B35] hover:bg-[#E65A2A] text-white font-bold text-base transition-all shadow-md shadow-orange-500/20 active:scale-[0.99] cursor-pointer"
+              >
+                View My Orders
+              </button>
+            )}
             <button
               onClick={onBack}
-              className="w-full py-3.5 px-6 rounded-2xl bg-[#FF6B35] hover:bg-[#E65A2A] text-white font-bold text-base transition-all shadow-md shadow-orange-500/20 active:scale-[0.99]"
+              className={`flex-1 py-3.5 px-6 rounded-2xl font-bold text-base transition-all cursor-pointer ${
+                onViewOrders
+                  ? 'bg-[var(--bg-secondary)] hover:bg-[var(--border)] border border-[var(--border)] text-[var(--text)]'
+                  : 'bg-[#FF6B35] hover:bg-[#E65A2A] text-white shadow-md shadow-orange-500/20'
+              }`}
             >
               Back to Home & Discover
             </button>
@@ -333,10 +423,32 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
     );
   }
 
+  if (!items || items.length === 0) {
+    return (
+      <div className="w-full max-w-2xl mx-auto px-4 py-16 text-center page-enter">
+        <div className="bg-[var(--panel)] border border-[var(--border)] rounded-3xl p-10 shadow-sm space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-orange-500/10 text-[#FF6B35] flex items-center justify-center mx-auto">
+            <ShoppingBag className="w-8 h-8" />
+          </div>
+          <h2 className="text-2xl font-extrabold text-[var(--text)]">No items selected for checkout</h2>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Add products to your cart or choose Buy Now on any item to start checkout.
+          </p>
+          <button
+            onClick={onBack}
+            className="px-7 py-3 rounded-2xl bg-[#FF6B35] hover:bg-[#E65A2A] text-white font-bold text-sm cursor-pointer"
+          >
+            Explore Products
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="w-full min-h-[calc(100vh-160px)] py-8 sm:py-10 px-4 sm:px-6 lg:px-12 page-enter">
       <div className="max-w-[1360px] mx-auto space-y-8">
-        
+
         {/* TOP BAR / NAVIGATION HEADER */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[var(--border)]">
           <div className="flex items-center gap-4">
@@ -362,15 +474,13 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
             <div className="flex items-center gap-2 self-start sm:self-auto bg-[var(--panel)] px-4 py-2 rounded-2xl border border-[var(--border)] shadow-xs">
               <button
                 onClick={() => setStep('address')}
-                className={`flex items-center gap-2 text-xs font-bold transition-colors ${
-                  step === 'address'
-                    ? 'text-[#FF6B35]'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
+                className={`flex items-center gap-2 text-xs font-bold transition-colors ${step === 'address'
+                  ? 'text-[#FF6B35]'
+                  : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
               >
-                <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${
-                  step === 'address' ? 'bg-[#FF6B35] text-white' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
-                }`}>
+                <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${step === 'address' ? 'bg-[#FF6B35] text-white' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                  }`}>
                   {step === 'payment' ? '✓' : '1'}
                 </span>
                 Delivery Details
@@ -382,15 +492,13 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                 onClick={() => {
                   if (address.trim() && phone.trim()) setStep('payment');
                 }}
-                className={`flex items-center gap-2 text-xs font-bold transition-colors ${
-                  step === 'payment'
-                    ? 'text-[#FF6B35]'
-                    : 'text-[var(--muted)]'
-                }`}
+                className={`flex items-center gap-2 text-xs font-bold transition-colors ${step === 'payment'
+                  ? 'text-[#FF6B35]'
+                  : 'text-[var(--muted)]'
+                  }`}
               >
-                <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${
-                  step === 'payment' ? 'bg-[#FF6B35] text-white' : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)]'
-                }`}>
+                <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${step === 'payment' ? 'bg-[#FF6B35] text-white' : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)]'
+                  }`}>
                   2
                 </span>
                 Payment Method
@@ -425,7 +533,7 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
 
         {/* MAIN SPACIOUS TWO-COLUMN GRID */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          
+
           {/* LEFT COLUMN: DETAILS & PAYMENT SELECTION (~65% width) */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-6">
 
@@ -455,6 +563,43 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                   </div>
 
                   <div className="space-y-4">
+                    {/* Fulfillment Method Selection */}
+                    <div className="grid grid-cols-2 gap-3 pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setFulfillmentChoice('DELIVERY')}
+                        className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 transition-all cursor-pointer ${
+                          fulfillmentChoice === 'DELIVERY'
+                            ? 'border-[#FF6B35] bg-orange-50/60 dark:bg-orange-950/20'
+                            : 'border-[var(--border)] bg-[var(--bg-secondary)]'
+                        }`}
+                      >
+                        <Truck className="w-5 h-5 text-[#FF6B35] shrink-0" />
+                        <div>
+                          <div className="text-xs sm:text-sm font-bold text-[var(--text)]">Home Delivery</div>
+                          <div className="text-[11px] text-[var(--muted)]">{subtotal >= 500 ? 'Free delivery' : '₹29 fee'}</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFulfillmentChoice('SELF_PICKUP');
+                          if (phone.trim()) setStep('payment');
+                        }}
+                        className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 transition-all cursor-pointer ${
+                          fulfillmentChoice === 'SELF_PICKUP'
+                            ? 'border-[#FF6B35] bg-orange-50/60 dark:bg-orange-950/20'
+                            : 'border-[var(--border)] bg-[var(--bg-secondary)]'
+                        }`}
+                      >
+                        <Store className="w-5 h-5 text-[#FF6B35] shrink-0" />
+                        <div>
+                          <div className="text-xs sm:text-sm font-bold text-[var(--text)]">Self Pickup</div>
+                          <div className="text-[11px] text-[var(--muted)]">₹0 delivery fee</div>
+                        </div>
+                      </button>
+                    </div>
+
                     {/* Saved Addresses Selector */}
                     {savedAddresses.length > 0 && (
                       <div className="space-y-2">
@@ -473,11 +618,10 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                                   setAddress(formatted);
                                   if (addr.phone) setPhone(addr.phone);
                                 }}
-                                className={`p-3 rounded-2xl border cursor-pointer transition-all ${
-                                  isSelected
-                                    ? 'border-[#FF6B35] bg-orange-50/40 shadow-xs'
-                                    : 'border-[var(--border)] bg-[var(--bg-secondary)] hover:border-gray-300'
-                                }`}
+                                className={`p-3 rounded-2xl border cursor-pointer transition-all ${isSelected
+                                  ? 'border-[#FF6B35] bg-orange-50/40 shadow-xs'
+                                  : 'border-[var(--border)] bg-[var(--bg-secondary)] hover:border-gray-300'
+                                  }`}
                               >
                                 <div className="flex items-center justify-between mb-1">
                                   <span className="text-xs font-bold text-[var(--text)]">{addr.name}</span>
@@ -625,15 +769,13 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                           onKeyDown={(e) => {
                             if (e.key === ' ' || e.key === 'Enter') setPaymentMethod(method.id);
                           }}
-                          className={`w-full flex items-start sm:items-center gap-4 p-4 sm:p-5 rounded-2xl cursor-pointer transition-all border-2 ${
-                            isSelected
-                              ? 'border-[#FF6B35] bg-orange-50/70 dark:bg-orange-950/20 shadow-sm ring-2 ring-orange-500/10'
-                              : 'border-[var(--border)] hover:border-orange-300 bg-[var(--panel)]'
-                          }`}
+                          className={`w-full flex items-start sm:items-center gap-4 p-4 sm:p-5 rounded-2xl cursor-pointer transition-all border-2 ${isSelected
+                            ? 'border-[#FF6B35] bg-orange-50/70 dark:bg-orange-950/20 shadow-sm ring-2 ring-orange-500/10'
+                            : 'border-[var(--border)] hover:border-orange-300 bg-[var(--panel)]'
+                            }`}
                         >
-                          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center flex-shrink-0 transition-colors ${
-                            isSelected ? 'bg-orange-100 dark:bg-orange-900/40' : 'bg-[var(--bg-secondary)]'
-                          }`}>
+                          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center flex-shrink-0 transition-colors ${isSelected ? 'bg-orange-100 dark:bg-orange-900/40' : 'bg-[var(--bg-secondary)]'
+                            }`}>
                             {method.icon}
                           </div>
 
@@ -643,9 +785,8 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                                 {method.label}
                               </span>
                               {method.badge && (
-                                <span className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md ${
-                                  isSelected ? 'bg-[#FF6B35] text-white' : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border)]'
-                                }`}>
+                                <span className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md ${isSelected ? 'bg-[#FF6B35] text-white' : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border)]'
+                                  }`}>
                                   {method.badge}
                                 </span>
                               )}
@@ -656,9 +797,8 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                           </div>
 
                           <div className="flex items-center ml-auto pl-2">
-                            <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
-                              isSelected ? 'border-[#FF6B35] bg-[#FF6B35]' : 'border-[var(--border)]'
-                            }`}>
+                            <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${isSelected ? 'border-[#FF6B35] bg-[#FF6B35]' : 'border-[var(--border)]'
+                              }`}>
                               {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
                             </div>
                           </div>
@@ -700,7 +840,11 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                         </>
                       ) : (
                         <>
-                          <span>Pay ₹{total} via {paymentOptions.find(p => p.id === paymentMethod)?.label.split(' ')[0]}</span>
+                          <span>
+                            {paymentMethod === 'cod'
+                              ? `Place COD Order (₹${total})`
+                              : `Pay ₹${total} via ${paymentOptions.find(p => p.id === paymentMethod)?.label.split(' ')[0]}`}
+                          </span>
                           <Lock className="w-4 h-4 ml-1" />
                         </>
                       )}
@@ -715,7 +859,7 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
           {/* RIGHT COLUMN: STICKY ORDER SUMMARY (~35% width) */}
           <div className="lg:col-span-5 xl:col-span-4">
             <div className="bg-[var(--panel)] border border-[var(--border)] rounded-3xl p-6 sm:p-7 shadow-sm sticky top-24 space-y-6 transition-colors duration-200">
-              
+
               <div className="flex items-center justify-between border-b border-[var(--border)] pb-4">
                 <div className="flex items-center gap-2.5">
                   <ShoppingBag className="w-5 h-5 text-[#FF6B35]" />
@@ -769,28 +913,39 @@ export default function CheckoutPage({ items, user, gps, onPlaceOrder, onBack }:
                 <div className="flex justify-between text-[var(--text-secondary)]">
                   <span className="flex items-center gap-1.5">
                     Delivery Fee
-                    {subtotal >= 500 && (
+                    {fulfillmentChoice === 'SELF_PICKUP' && (
                       <span className="text-[10px] uppercase font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded">
-                        Free &gt; ₹500
+                        Self Pickup
+                      </span>
+                    )}
+                    {fulfillmentChoice === 'DELIVERY' && deliveryCharge === 0 && (
+                      <span className="text-[10px] uppercase font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded">
+                        Free Delivery
                       </span>
                     )}
                   </span>
                   <span className={`font-bold ${deliveryCharge === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text)]'}`}>
-                    {deliveryCharge === 0 ? 'FREE' : `₹${deliveryCharge}`}
+                    {fulfillmentChoice === 'SELF_PICKUP' ? '₹0' : deliveryCharge === 0 ? 'FREE' : `₹${deliveryCharge}`}
                   </span>
                 </div>
 
-                <div className="flex justify-between text-[var(--text-secondary)]">
-                  <span>Platform Protection & Tax</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">₹0 (Waived)</span>
-                </div>
+                {taxAmount > 0 && (
+                  <div className="flex justify-between text-[var(--text-secondary)]">
+                    <span>Applicable Tax</span>
+                    <span className="font-bold text-[var(--text)]">₹{taxAmount}</span>
+                  </div>
+                )}
 
                 <div className="pt-3 border-t border-dashed border-[var(--border)] flex justify-between items-baseline">
                   <div>
                     <span className="text-base font-black text-[var(--text)] block">
                       Total Payable
                     </span>
-                    <span className="text-[11px] text-[var(--muted)]">Includes all taxes and delivery</span>
+                    <span className="text-[11px] text-[var(--muted)]">
+                      {fulfillmentChoice === 'SELF_PICKUP'
+                        ? 'Self-pickup at kitchen • ₹0 delivery & ₹0 platform fee'
+                        : `Includes delivery${taxAmount > 0 ? ' & applicable tax' : ''} • ₹0 platform fee`}
+                    </span>
                   </div>
                   <span className="text-2xl font-black text-[#FF6B35]">
                     ₹{total}

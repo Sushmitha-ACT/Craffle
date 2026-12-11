@@ -13,8 +13,10 @@ import HomePage from './pages/HomePage';
 import CustomerDashboard from './pages/CustomerDashboard';
 import SellerDashboard from './pages/SellerDashboard';
 import AdminDashboard from './pages/AdminDashboard';
+import DeliveryPartnerDashboard from './pages/DeliveryPartnerDashboard';
 
 import CartDrawer from './components/CartDrawer';
+import CartPage from './pages/CartPage';
 import CheckoutPage from './pages/CheckoutPage';
 import SelfPickupPage from './pages/SelfPickupPage';
 import WishlistPage from './pages/WishlistPage';
@@ -56,9 +58,18 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<any | null>(null);
   const [seller, setSeller] = useState<any | null>(null);
+  const [deliveryPartner, setDeliveryPartner] = useState<any | null>(null);
 
-  // Navigation
-  const [currentPage, setCurrentPage] = useState('home');
+  // Navigation (preserve customer page across browser refresh for Cart/Checkout/Orders)
+  const [currentPage, setCurrentPage] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const savedPage = sessionStorage.getItem('craffle_current_page');
+      if (savedPage && ['home', 'cart', 'checkout', 'orders', 'wishlist', 'nearby', 'search', 'categories', 'notifications', 'profile', 'settings', 'helpdesk'].includes(savedPage)) {
+        return savedPage;
+      }
+    }
+    return 'home';
+  });
   const [pageData, setPageData] = useState<any>(null);
 
   // Theme
@@ -72,9 +83,30 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
 
   // Cart
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('craffle_cart');
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+  const [loadingCart, setLoadingCart] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [checkoutItems, setCheckoutItems] = useState<CartItem[] | null>(null);
+  const [checkoutItems, setCheckoutItems] = useState<CartItem[] | null>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = sessionStorage.getItem('craffle_checkout_items');
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
 
   // Wishlist
   const [wishlistIds, setWishlistIds] = useState<Set<string>>(new Set());
@@ -139,7 +171,19 @@ export default function App() {
       // Refresh latest profile info and sync theme preference from secure backend
       syncWithBackend(savedToken);
       fetch('/api/profile/me', { headers: { 'Authorization': `Bearer ${savedToken}` } })
-        .then(res => res.ok ? res.json() : null)
+        .then(res => {
+          if (res.status === 401) {
+            localStorage.removeItem('craffle_token');
+            localStorage.removeItem('craffle_user');
+            localStorage.removeItem('craffle_seller');
+            setToken(null);
+            setUser(null);
+            setSeller(null);
+            showToast('Your session expired. Please sign in again.', 'info');
+            return null;
+          }
+          return res.ok ? res.json() : null;
+        })
         .then(freshUser => {
           if (freshUser) {
             setUser((prev: any) => ({ ...(prev || {}), ...freshUser }));
@@ -164,6 +208,22 @@ export default function App() {
             })
             .catch(() => { });
         }
+      } else if (parsedUser.role === 'DELIVERY_PARTNER') {
+        const savedDp = localStorage.getItem('craffle_delivery_partner');
+        if (savedDp) {
+          try { setDeliveryPartner(JSON.parse(savedDp)); } catch { }
+        }
+        fetch('/api/delivery-partners/me', {
+          headers: { 'Authorization': `Bearer ${savedToken}` }
+        })
+          .then(res => res.ok ? res.json() : null)
+          .then(dpData => {
+            if (dpData) {
+              setDeliveryPartner(dpData);
+              localStorage.setItem('craffle_delivery_partner', JSON.stringify(dpData));
+            }
+          })
+          .catch(() => { });
       }
     }
     if (savedCart) {
@@ -181,12 +241,50 @@ export default function App() {
     }
   }, []);
 
-  // Sync user theme preferences from backend when token changes
+  // Persist currentPage & checkoutItems across browser refresh
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('craffle_current_page', currentPage);
+    }
+  }, [currentPage]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      if (checkoutItems && checkoutItems.length > 0) {
+        sessionStorage.setItem('craffle_checkout_items', JSON.stringify(checkoutItems));
+      } else {
+        sessionStorage.removeItem('craffle_checkout_items');
+      }
+    }
+  }, [checkoutItems]);
+
+  // Fetch authoritative cart from backend when customer token is present
+  const fetchBackendCart = useCallback(async (authToken: string) => {
+    setLoadingCart(true);
+    try {
+      const res = await fetch('/api/cart', {
+        headers: { 'Authorization': `Bearer ${authToken}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.items)) {
+          setCart(data.items);
+        }
+      }
+    } catch { } finally {
+      setLoadingCart(false);
+    }
+  }, []);
+
+  // Sync user theme preferences & cart from backend when token changes
   useEffect(() => {
     if (token) {
       syncWithBackend(token);
+      if (user?.role === 'CUSTOMER') {
+        fetchBackendCart(token);
+      }
     }
-  }, [token, syncWithBackend]);
+  }, [token, user?.role, syncWithBackend, fetchBackendCart]);
 
   // Save cart to localStorage
   useEffect(() => {
@@ -319,10 +417,11 @@ export default function App() {
   // ==========================================
   // AUTH
   // ==========================================
-  const handleLoginSuccess = (newToken: string, newUser: any, newSeller: any) => {
+  const handleLoginSuccess = (newToken: string, newUser: any, newSeller: any, newDeliveryPartner?: any) => {
     setToken(newToken);
     setUser(newUser);
     setSeller(newSeller);
+    setDeliveryPartner(newDeliveryPartner || null);
     setPendingSellerBlocker(null);
     setCurrentPage('home');
 
@@ -333,23 +432,33 @@ export default function App() {
     } else {
       localStorage.removeItem('craffle_seller');
     }
+    if (newDeliveryPartner) {
+      localStorage.setItem('craffle_delivery_partner', JSON.stringify(newDeliveryPartner));
+    } else {
+      localStorage.removeItem('craffle_delivery_partner');
+    }
   };
 
   const handleLogout = () => {
     setToken(null);
     setUser(null);
     setSeller(null);
+    setDeliveryPartner(null);
     setCart([]);
     setWishlistIds(new Set());
     setPendingSellerBlocker(null);
     setCurrentPage('home');
     setSelectedProduct(null);
     setSelectedOrder(null);
+    setCheckoutItems(null);
 
     localStorage.removeItem('craffle_token');
     localStorage.removeItem('craffle_user');
     localStorage.removeItem('craffle_seller');
+    localStorage.removeItem('craffle_delivery_partner');
     localStorage.removeItem('craffle_cart');
+    sessionStorage.removeItem('craffle_checkout_items');
+    sessionStorage.removeItem('craffle_current_page');
   };
 
   // ==========================================
@@ -372,15 +481,26 @@ export default function App() {
   };
 
   // ==========================================
-  // CART
+  // CART & BUY NOW
   // ==========================================
-  const addToCart = (product: Product, quantity: number = 1, fulfillmentMethod: 'DELIVERY' | 'SELF_PICKUP' = 'DELIVERY', bypassCart: boolean = false) => {
+  const addToCart = async (
+    product: Product,
+    quantity: number = 1,
+    fulfillmentMethod: 'DELIVERY' | 'SELF_PICKUP' = 'DELIVERY',
+    bypassCart: boolean = false
+  ) => {
+    if (Number(product.stock ?? 0) <= 0) {
+      showToast('This product is currently out of stock', 'error');
+      return;
+    }
+
+    const safeQty = Math.max(1, Math.min(quantity, Number(product.stock || quantity)));
     const itemToAdd: CartItem = {
       productId: product.id,
       name: product.name,
       price: product.price,
-      quantity,
-      image: product.images[0],
+      quantity: safeQty,
+      image: product.images?.[0] || '',
       sellerId: product.sellerId,
       sellerName: product.sellerName,
       stock: product.stock,
@@ -388,6 +508,7 @@ export default function App() {
     };
 
     if (bypassCart) {
+      // Buy Now: skip cart page, preserve selected item & quantity directly for checkout
       setCheckoutItems([itemToAdd]);
       if (fulfillmentMethod === 'SELF_PICKUP') {
         handleNavigate('self-pickup', { from: productContext });
@@ -397,48 +518,130 @@ export default function App() {
       return;
     }
 
+    // Add to Cart: merge quantity if same (productId, fulfillmentMethod), validate stock, navigate to Cart page
+    const existing = cart.find(
+      item => item.productId === product.id && item.fulfillmentMethod === fulfillmentMethod
+    );
+    const nextQty = (existing?.quantity || 0) + safeQty;
+    if (nextQty > product.stock) {
+      showToast(`Only ${product.stock} unit(s) available in stock`, 'error');
+      return;
+    }
+
     setCart(prev => {
-      const existing = prev.find(item => item.productId === product.id && item.fulfillmentMethod === fulfillmentMethod);
-      if (existing) {
-        if (existing.quantity + quantity > product.stock) {
-          showToast('Maximum stock reached', 'error');
-          return prev;
-        }
-        return prev.map(item =>
-          (item.productId === product.id && item.fulfillmentMethod === fulfillmentMethod)
-            ? { ...item, quantity: item.quantity + quantity }
-            : item
-        );
+      const idx = prev.findIndex(item => item.productId === product.id && item.fulfillmentMethod === fulfillmentMethod);
+      if (idx >= 0) {
+        return prev.map((item, i) => i === idx ? { ...item, quantity: item.quantity + safeQty } : item);
       }
       return [...prev, itemToAdd];
     });
     showToast(`${product.name} added to cart`, 'success');
+    handleNavigate('cart');
+
+    const authToken = token || localStorage.getItem('craffle_token');
+    if (authToken) {
+      try {
+        const res = await fetch('/api/cart/add', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: JSON.stringify({
+            productId: product.id,
+            quantity: safeQty,
+            fulfillmentMethod
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.items)) setCart(data.items);
+        }
+      } catch { }
+    }
   };
 
-  const updateCartQuantity = (productId: string, delta: number) => {
-    setCart(prev => prev.map(item => {
-      if (item.productId === productId) {
-        const newQty = item.quantity + delta;
-        if (newQty <= 0) return item; // will be removed by filter
-        if (newQty > item.stock) return item;
-        return { ...item, quantity: newQty };
-      }
-      return item;
-    }).filter(item => item.quantity + (item.productId === productId ? delta : 0) > 0 || item.productId !== productId));
+  const handleBuyNow = (product: Product) => {
+    addToCart(product, 1, 'DELIVERY', true);
+  };
 
-    // Actually remove if quantity becomes 0
+  const updateCartQuantity = async (
+    productId: string,
+    delta: number,
+    fulfillmentMethod?: 'DELIVERY' | 'SELF_PICKUP'
+  ) => {
+    const targetItem = cart.find(
+      i => i.productId === productId && (!fulfillmentMethod || i.fulfillmentMethod === fulfillmentMethod)
+    );
+    if (!targetItem) return;
+
+    const newQty = targetItem.quantity + delta;
+    if (newQty > targetItem.stock) {
+      showToast(`Maximum stock (${targetItem.stock}) reached`, 'error');
+      return;
+    }
+
     setCart(prev => {
-      const item = prev.find(i => i.productId === productId);
-      if (item && item.quantity + delta <= 0) {
-        return prev.filter(i => i.productId !== productId);
+      if (newQty <= 0) {
+        return prev.filter(
+          item => !(item.productId === productId && (!fulfillmentMethod || item.fulfillmentMethod === fulfillmentMethod))
+        );
       }
-      return prev;
+      return prev.map(item =>
+        item.productId === productId && (!fulfillmentMethod || item.fulfillmentMethod === fulfillmentMethod)
+          ? { ...item, quantity: newQty }
+          : item
+      );
     });
+
+    const authToken = token || localStorage.getItem('craffle_token');
+    if (authToken) {
+      try {
+        const res = await fetch('/api/cart/item', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: JSON.stringify({
+            productId,
+            quantity: Math.max(0, newQty),
+            fulfillmentMethod: targetItem.fulfillmentMethod
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.items)) setCart(data.items);
+        }
+      } catch { }
+    }
   };
 
-  const removeFromCart = (productId: string) => {
-    setCart(prev => prev.filter(item => item.productId !== productId));
+  const removeFromCart = async (
+    productId: string,
+    fulfillmentMethod?: 'DELIVERY' | 'SELF_PICKUP'
+  ) => {
+    setCart(prev =>
+      prev.filter(
+        item => !(item.productId === productId && (!fulfillmentMethod || item.fulfillmentMethod === fulfillmentMethod))
+      )
+    );
     showToast('Removed from cart', 'info');
+
+    const authToken = token || localStorage.getItem('craffle_token');
+    if (authToken) {
+      try {
+        const qs = fulfillmentMethod ? `?fulfillmentMethod=${encodeURIComponent(fulfillmentMethod)}` : '';
+        const res = await fetch(`/api/cart/item/${productId}${qs}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.items)) setCart(data.items);
+        }
+      } catch { }
+    }
   };
 
   // ==========================================
@@ -472,58 +675,77 @@ export default function App() {
   // ==========================================
   // ORDERS
   // ==========================================
+  const clearServerCart = async () => {
+    const authToken = token || localStorage.getItem('craffle_token');
+    setCart([]);
+    if (authToken) {
+      await fetch('/api/cart', {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${authToken}` }
+      }).catch(() => {});
+    }
+  };
+
   const handlePlaceOrder = async (details: any) => {
     if (!user) return null;
     try {
-      const itemsToCheckout = checkoutItems || cart;
-      if (!itemsToCheckout.length) return null;
+      const isBuyNowCheckout = Boolean(checkoutItems && checkoutItems.length > 0);
+      const itemsToCheckout = isBuyNowCheckout ? checkoutItems! : cart;
 
-      // Safely extract customerId — handles both user.id and user._id formats
-      const customerId = user.id || (typeof user._id === 'string' ? user._id : user._id?.toString?.());
-
-      // Safely extract sellerId from the first item
-      const rawSellerId = itemsToCheckout[0].sellerId;
-      const sellerId = typeof rawSellerId === 'object' && rawSellerId !== null
-        ? (rawSellerId._id || rawSellerId.id || rawSellerId)
-        : rawSellerId;
-
-      if (!customerId || !sellerId) {
-        showToast('Session expired. Please log in again.', 'error');
-        return null;
+      // If order was already created and verified via Razorpay checkout, do not create a duplicate
+      if (details.verifiedOrder) {
+        if (!isBuyNowCheckout) {
+          clearServerCart();
+        }
+        setCheckoutItems(null);
+        showToast('Payment verified and order placed! 🎉', 'success');
+        fetchProducts();
+        fetchNotificationCount();
+        fetchOrders();
+        return {
+          ...details.verifiedOrder,
+          sellerName: itemsToCheckout[0]?.sellerName || 'Seller',
+          items: itemsToCheckout.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price })),
+          address: details.address,
+          phone: details.phone,
+          createdAt: new Date().toISOString()
+        };
       }
 
+      if (!itemsToCheckout.length) return null;
+
+      const authToken = token || localStorage.getItem('craffle_token');
       const res = await fetch('/api/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify({
-          customerId,
-          sellerId,
           products: itemsToCheckout.map(item => ({
             productId: item.productId,
-            name: item.name,
-            price: item.price,
-            quantity: item.quantity,
-            image: item.image,
+            quantity: item.quantity
           })),
           fulfillmentMethod: details.fulfillmentMethod,
           address: details.address,
           phone: details.phone,
+          paymentMethod: details.paymentMethod || 'COD',
           customerLocation: { latitude: gps.lat, longitude: gps.lon },
           sellerLocation: { latitude: 0, longitude: 0 },
           distanceKm: 0,
-          totalAmount: details.total,
-          paymentId: 'payment_' + Math.random().toString(36).substr(2, 9),
           sourcePage: details.sourcePage,
         })
       });
       const data = await res.json();
       if (res.ok) {
-        setCart([]);
+        if (!isBuyNowCheckout) {
+          clearServerCart();
+        }
         setCheckoutItems(null);
         showToast('Order placed successfully! 🎉', 'success');
         fetchProducts();
         fetchNotificationCount();
-        // Build a minimal order object for tracking
+        fetchOrders();
         const newOrder = data.order;
         if (newOrder) {
           const trackingOrder = {
@@ -532,15 +754,14 @@ export default function App() {
             status: newOrder.orderStatus || 'Pending',
             fulfillmentMethod: details.fulfillmentMethod,
             items: itemsToCheckout.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price })),
-            total: details.total,
+            total: newOrder.totalAmount ?? details.total,
             address: details.address,
             phone: details.phone,
-            paymentId: newOrder.paymentId || 'payment_online',
+            paymentId: newOrder.paymentId || 'COD',
             createdAt: new Date().toISOString(),
           };
           return trackingOrder;
         }
-        fetchOrders();
         return true;
       } else {
         showToast(data.error || 'Failed to place order', 'error');
@@ -554,16 +775,24 @@ export default function App() {
 
   const handleCancelOrder = async (orderId: string) => {
     try {
+      const authToken = token || localStorage.getItem('craffle_token');
       const res = await fetch(`/api/orders/${orderId}/cancel`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify({ reason: 'Cancelled by customer' })
       });
       if (res.ok) {
-        showToast('Order cancelled', 'info');
+        const data = await res.json().catch(() => ({}));
+        showToast(data.message || 'Order cancelled', 'info');
         fetchOrders();
         setSelectedOrder(null);
         fetchNotificationCount();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Failed to cancel order', 'error');
       }
     } catch { }
   };
@@ -781,6 +1010,23 @@ export default function App() {
       return <AdminDashboard user={user} token={token!} onLogout={handleLogout} />;
     }
 
+    // Delivery Partner dashboard
+    if (user.role === 'DELIVERY_PARTNER') {
+      return (
+        <DeliveryPartnerDashboard
+          user={user}
+          deliveryPartner={deliveryPartner}
+          token={token!}
+          onLogout={handleLogout}
+          onPartnerUpdated={(dp) => {
+            setDeliveryPartner(dp);
+            localStorage.setItem('craffle_delivery_partner', JSON.stringify(dp));
+          }}
+          showToast={showToast}
+        />
+      );
+    }
+
     // Customer pages
     switch (currentPage) {
       case 'home':
@@ -791,8 +1037,24 @@ export default function App() {
             onNavigate={handleNavigate}
             onViewProduct={handleViewProduct}
             onAddToCart={addToCart}
+            onBuyNow={handleBuyNow}
             onToggleWishlist={toggleWishlist}
             wishlistIds={wishlistIds}
+          />
+        );
+
+      case 'cart':
+        return (
+          <CartPage
+            items={cart}
+            loading={loadingCart}
+            onUpdateQuantity={updateCartQuantity}
+            onRemoveItem={removeFromCart}
+            onContinueShopping={() => handleNavigate('home')}
+            onProceedToCheckout={() => {
+              setCheckoutItems(null);
+              handleNavigate('checkout');
+            }}
           />
         );
 
@@ -813,6 +1075,7 @@ export default function App() {
           <NearbyPage
             onViewProduct={handleViewProduct}
             onAddToCart={addToCart}
+            onBuyNow={handleBuyNow}
             showToast={showToast}
             onToggleWishlist={toggleWishlist}
             wishlistIds={wishlistIds}
@@ -829,6 +1092,7 @@ export default function App() {
             gps={gps}
             onViewProduct={handleViewProduct}
             onAddToCart={addToCart}
+            onBuyNow={handleBuyNow}
             onToggleWishlist={toggleWishlist}
             wishlistIds={wishlistIds}
           />
@@ -841,6 +1105,7 @@ export default function App() {
             initialQuery={pageData?.query}
             onViewProduct={handleViewProduct}
             onAddToCart={addToCart}
+            onBuyNow={handleBuyNow}
             onToggleWishlist={toggleWishlist}
             wishlistIds={wishlistIds}
             gps={gps}
@@ -868,6 +1133,7 @@ export default function App() {
             initialQuery=""
             onViewProduct={handleViewProduct}
             onAddToCart={addToCart}
+            onBuyNow={handleBuyNow}
             onToggleWishlist={toggleWishlist}
             wishlistIds={wishlistIds}
             gps={gps}
@@ -895,6 +1161,8 @@ export default function App() {
           <OrdersPage
             orders={orders}
             onSelectOrder={(order) => { setSelectedOrder(order); setCurrentPage('order-tracking'); }}
+            onCancelOrder={handleCancelOrder}
+            onExplore={() => handleNavigate('home')}
           />
         );
 
@@ -964,16 +1232,21 @@ export default function App() {
       case 'checkout':
         return (
           <CheckoutPage
-            items={checkoutItems || cart}
+            items={(checkoutItems && checkoutItems.length > 0) ? checkoutItems : cart}
             user={user}
             gps={gps}
-            onPlaceOrder={(details) => {
-              handlePlaceOrder(details);
+            onPlaceOrder={async (details) => {
+              const result = await handlePlaceOrder(details);
               if (checkoutItems) setCheckoutItems(null);
+              return result;
             }}
             onBack={() => {
               if (checkoutItems) setCheckoutItems(null);
               handleNavigate('home');
+            }}
+            onViewOrders={() => {
+              if (checkoutItems) setCheckoutItems(null);
+              handleNavigate('orders');
             }}
           />
         );

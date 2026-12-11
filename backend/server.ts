@@ -1,8 +1,20 @@
 import 'dotenv/config';
+import dns from 'node:dns';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import mongoose from 'mongoose';
+
+// Fix for Windows / ISP DNS resolution issues with MongoDB Atlas SRV and shard records
+try {
+  const existing = dns.getServers();
+  dns.setServers(['8.8.8.8', '1.1.1.1', ...existing.filter(s => s !== '8.8.8.8' && s !== '1.1.1.1')]);
+  if (dns.setDefaultResultOrder) {
+    dns.setDefaultResultOrder('ipv4first');
+  }
+} catch (dnsErr) {
+  console.warn('[DNS] Warning: Could not configure fallback DNS servers:', dnsErr);
+}
 
 import authRoutes from './routes/auth.routes.js';
 import sellerRoutes from './routes/seller.routes.js';
@@ -16,13 +28,75 @@ import supportRoutes from './routes/support.routes.js';
 import geminiRoutes from './routes/gemini.routes.js';
 import profileRoutes from './routes/profile.routes.js';
 import paymentRoutes from './routes/payment.routes.js';
+import cartRoutes from './routes/cart.routes.js';
+import deliveryPartnerRoutes from './routes/deliveryPartner.routes.js';
 import shortsRoutes from './routes/shorts.routes.js';
 import giftDetectiveRoutes from './routes/giftDetective.routes.js';
 import visualSearchRoutes from './routes/visualSearch.routes.js';
 import { visualSearchService } from './services/visualSearchService.js';
+import { getFeeConfig } from './services/commissionService.js';
 
 const app = express();
-app.use(express.json({ limit: '50mb' }));
+// Trust reverse proxy (Cloudflare Tunnel / TLS terminator) so req.secure & X-Forwarded-Proto work properly
+app.set('trust proxy', 1);
+
+// Security headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self)');
+  if (req.secure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+// Strict CORS allowlist for development & configured production origins
+const allowedStaticOrigins = new Set<string>([
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:5173',
+  ...(process.env.APP_URL ? [process.env.APP_URL.replace(/\/$/, '')] : []),
+  ...(process.env.CORS_ORIGINS
+    ? process.env.CORS_ORIGINS.split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean)
+    : [])
+]);
+
+function isOriginAllowed(origin: string): boolean {
+  const normalized = origin.replace(/\/$/, '');
+  if (allowedStaticOrigins.has(normalized)) return true;
+  if (process.env.NODE_ENV !== 'production' && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    if (isOriginAllowed(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') {
+        return res.sendStatus(204);
+      }
+    } else if (req.method === 'OPTIONS') {
+      return res.status(403).json({ error: 'CORS origin not allowed' });
+    }
+  }
+  next();
+});
+
+app.use(express.json({
+  limit: '50mb',
+  verify: (req: any, _res, buf) => {
+    req.rawBody = buf;
+  }
+}));
 app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')));
 
 // Connect to MongoDB
@@ -56,6 +130,10 @@ mongoose.connect(uri)
       visualSearchService.syncCacheFromDatabase().catch(err => {
         console.warn('[Startup Sync] Visual search cache init warning:', err.message);
       });
+      // Ensure Craffle 0% commission fee config exists
+      getFeeConfig()
+        .then(cfg => console.log(`[Startup Sync] Product sales commission: 0% | Service fee: ${cfg.isConfigured ? `${cfg.serviceFeeType} ₹/${cfg.serviceFeeValue}` : 'unconfigured (0)'}`))
+        .catch(err => console.warn('[Startup Sync] Fee config init warning:', err.message));
     } catch (err) {
       console.warn('[Startup Sync] Seller sync warning:', err);
     }
@@ -79,6 +157,8 @@ app.use(supportRoutes);
 app.use(geminiRoutes);
 app.use(profileRoutes);
 app.use(paymentRoutes);
+app.use(cartRoutes);
+app.use(deliveryPartnerRoutes);
 app.use(shortsRoutes);
 app.use(giftDetectiveRoutes);
 app.use(visualSearchRoutes);

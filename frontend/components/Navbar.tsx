@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ShoppingBag, Search, Heart, Bell, ChevronDown, User, LogOut, Sun, Moon, Settings, Film, Gift } from 'lucide-react';
+import { ShoppingBag, ShoppingCart, Search, Heart, Bell, ChevronDown, User, LogOut, Sun, Moon, Settings, Film, Gift } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useTheme } from '../context/ThemeContext';
 import CameraSearchButton from './visualSearch/CameraSearchButton';
@@ -8,7 +8,7 @@ interface NavbarProps {
   user: any;
   cartCount: number;
   notificationCount: number;
-  onNavigate: (page: string) => void;
+  onNavigate: (page: string, data?: any) => void;
   onOpenCart: () => void;
   onLogout: () => void;
   onToggleMobileSidebar?: () => void;
@@ -101,9 +101,7 @@ export default function Navbar({
           )}
           <button 
             onClick={() => {
-              if (searchQuery.trim()) {
-                onNavigate('search');
-              }
+              onNavigate('search', { query: searchQuery.trim() });
             }}
             className="bg-[#FF6B35] hover:bg-orange-600 text-white px-6 h-full text-[15px] font-bold transition-colors shrink-0"
           >
@@ -113,19 +111,24 @@ export default function Navbar({
       </div>
 
       {/* Right: Actions */}
-      <div className="flex items-center justify-end gap-5 lg:gap-6 min-w-max ml-auto">
-        <div className="hidden md:flex items-center gap-5 lg:gap-6">
-          <button onClick={onOpenCart} className="flex flex-col items-center gap-1 group relative">
-            <ShoppingBag className="w-5 h-5 text-[var(--text-secondary)] group-hover:text-[#FF6B35] transition-colors" />
-            {cartCount > 0 && (
-              <span className="absolute -top-1 -right-1.5 w-4.5 h-4.5 bg-[#FF6B35] text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-[var(--panel)]">
-                {cartCount}
-              </span>
-            )}
-            <span className="text-[12px] font-semibold text-[var(--text-secondary)] group-hover:text-[#FF6B35]">Orders</span>
-          </button>
+      <div className="flex items-center justify-end gap-3 sm:gap-5 lg:gap-6 min-w-max ml-auto">
+        <button
+          onClick={() => onNavigate('cart')}
+          className="flex flex-col items-center gap-0.5 group relative cursor-pointer px-1.5"
+          title="View Cart"
+          aria-label="Cart"
+        >
+          <ShoppingCart className="w-5 h-5 text-[var(--text-secondary)] group-hover:text-[#FF6B35] transition-colors" />
+          {cartCount > 0 && (
+            <span className="absolute -top-1.5 right-0 min-w-[18px] h-[18px] px-1 bg-[#FF6B35] text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-[var(--panel)]">
+              {cartCount}
+            </span>
+          )}
+          <span className="text-[12px] font-semibold text-[var(--text-secondary)] group-hover:text-[#FF6B35]">Cart</span>
+        </button>
 
-          <button onClick={() => onNavigate('wishlist')} className="flex flex-col items-center gap-1 group">
+        <div className="hidden md:flex items-center gap-5 lg:gap-6">
+          <button onClick={() => onNavigate('wishlist')} className="flex flex-col items-center gap-1 group cursor-pointer">
             <Heart className="w-5 h-5 text-[var(--text-secondary)] group-hover:text-[#FF6B35] transition-colors" />
             <span className="text-[12px] font-semibold text-[var(--text-secondary)] group-hover:text-[#FF6B35]">Wishlist</span>
           </button>
